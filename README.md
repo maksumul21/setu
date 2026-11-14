@@ -7,9 +7,10 @@ with a 4-digit code/QR → the pharmacy verifies code + last 4 phone digits and 
 → the patient gets an SMS receipt and can reply `0` if they didn't get the medicine → the admin dashboard flags
 suspected theft and low stock.
 
-> **Status:** Phases 1–3 of 5 complete. The full loop works end-to-end without AI: doctor writes →
-> SMS with code → pharmacy verifies code + last-4 → dispenses (single-use, stock decremented) → receipt SMS →
-> patient replies "0" on `/demo/phone` → complaint recorded. AI (Phase 4) and admin dashboard (Phase 5) come next.
+> **Status:** Phases 1–4 of 5 complete. Full loop: doctor speaks / photographs / types → AI draft →
+> doctor reviews every row (safety warnings shown) → SMS with code → pharmacy verifies code + last-4 →
+> dispenses (single-use, stock decremented) → receipt SMS → patient replies "0" on `/demo/phone` → complaint.
+> Admin dashboard, landing page, `/p/[code]` and FHIR come in Phase 5.
 
 ---
 
@@ -104,6 +105,39 @@ See [.env.example](.env.example). All are optional for the demo. **Never commit 
   number.
 - Admins can open the pharmacy screens and switch facilities on the stock page, but only pharmacists can
   dispense or receive stock (at their own facility).
+
+## AI (ভয়েস ও ছবি থেকে খসড়া)
+
+| | `AI_MODE=mock` (default) | `AI_MODE=live` |
+|---|---|---|
+| Voice | Canned Bangla/English transcript + 3 rows after 1.5 s | Browser MediaRecorder → OpenAI Whisper (`OPENAI_API_KEY`) → structuring LLM |
+| Photo | Canned 4-row handwritten prescription | Image → vision LLM |
+| Typed dictation ("লিখে দিন") | Same as voice mock | Text → structuring LLM |
+| Structuring / vision LLM | — | Claude (`ANTHROPIC_API_KEY`, default model `claude-opus-5-5`) or OpenAI (`OPENAI_API_KEY`, `OPENAI_MODEL`); choose with `AI_PROVIDER=anthropic|openai`, otherwise whichever key is set (Claude first) |
+
+- Both providers use **structured outputs** with one zod schema (`lib/ai-providers/schema.ts`):
+  `{ items: [{ medicine_query, strength, dose, frequency_per_day, duration_days, instructions }] }`.
+  The system prompt teaches Bangladeshi conventions (`1+0+1`, `BD/TDS/HS`, Bangla digits, `৫ দিন`, common brands).
+- Each `medicine_query` is fuzzy-matched to the `medicines` table; unmatched names come back as amber rows the doctor
+  must pick from the list, and matched rows offer up to 4 alternatives for one-tap swapping.
+- **AI output is only a draft.** Every AI row is marked "AI · খসড়া"; "নিশ্চিত করুন ও পাঠান" stays disabled until
+  the doctor presses "ঠিক আছে" on (or edits) every AI row. The AI routes never write to the database.
+- Claude calls enable the server-side refusal fallback (`fallbacks: "default"`), so a false-positive safety decline
+  is retried on a fallback model instead of losing the doctor's draft. Remove it in `lib/ai-providers/anthropic.ts`
+  to opt out.
+- Photos are downscaled in the browser to ≤1600 px JPEG before upload (keeps requests under Vercel's 4.5 MB limit).
+  AI routes set `maxDuration = 60`.
+- Microphone access needs HTTPS (or localhost). If the mic is unavailable or denied, the page offers the "লিখে দিন"
+  text box instead, which goes through the same pipeline — so the demo still works.
+
+## Safety checks (`lib/safety.ts`)
+
+Rule-based, run live in the browser on every edit; yellow banners never block saving:
+same medicine/generic twice, two NSAIDs, more than one antibiotic, "অ্যান্টিবায়োটিক কি সত্যিই প্রয়োজন?" whenever an
+antibiotic is present, 15 well-known interaction pairs (warfarin + aspirin/NSAIDs/metronidazole/quinolones/macrolides/
+fluconazole, clarithromycin or fluconazole + simvastatin/atorvastatin, quinolones/doxycycline + antacid/calcium/iron/zinc,
+clopidogrel + omeprazole, ARB/diuretic + NSAID, domperidone + QT-prolonging drugs, beta-blocker + salbutamol) and a
+metronidazole–alcohol note. **⚠️ This list is a demo set and must be clinically reviewed before any real use.**
 
 ## Project layout
 

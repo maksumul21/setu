@@ -1,20 +1,22 @@
 'use client';
 
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { Icon } from '@/components/Icon';
 import MedicineAutocomplete, { AntibioticTag } from '@/components/MedicineAutocomplete';
 import StatusBadge from '@/components/StatusBadge';
 import type { PrescriptionSummary } from '@/lib/db/prescriptions';
 import { defaultQuantity, FORM_LABEL_BN, unitLabelBn } from '@/lib/quantity';
+import { checkSafety } from '@/lib/safety';
 import { bn, fmtDate } from '@/lib/time';
 import type { InputMode, Medicine, Patient } from '@/lib/types';
+import AiInputs, { type AiDraftResult } from './AiInputs';
 
 /** One editable row. Numbers are kept as strings while editing so fields can be cleared. */
 export interface DraftRow {
   key: string;
   medicine: Medicine | null;
-  /** Free text the AI heard/read when it couldn't match a medicine (Phase 4). */
+  /** Free text the AI heard/read (shown when it couldn't match a medicine). */
   query: string;
   dose: string;
   freq: string;
@@ -22,6 +24,11 @@ export interface DraftRow {
   qty: string;
   qtyEdited: boolean;
   instructions: string;
+  /** 'ai' rows are drafts: the doctor must review each one before confirming. */
+  source: 'manual' | 'ai';
+  reviewed: boolean;
+  /** Other catalogue matches the AI considered, for one-tap swapping. */
+  alternatives: Medicine[];
 }
 
 const INSTRUCTION_CHIPS = ['খাবারের পরে', 'খাবারের আগে', 'রাতে ঘুমানোর আগে', 'জ্বর থাকলে'];
@@ -39,6 +46,9 @@ export function newRow(partial: Partial<DraftRow> = {}): DraftRow {
     qty: '',
     qtyEdited: false,
     instructions: '',
+    source: 'manual',
+    reviewed: true,
+    alternatives: [],
     ...partial,
   };
   return row.qtyEdited ? row : withAutoQty(row);
@@ -59,9 +69,11 @@ export default function RxEditor({ patient, history }: { patient: Patient; histo
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [transcript, setTranscript] = useState<string | null>(null);
 
+  // Any edit to a row counts as the doctor having looked at it.
   const update = (key: string, patch: Partial<DraftRow>) =>
-    setRows((rs) => rs.map((r) => (r.key === key ? withAutoQty({ ...r, ...patch }) : r)));
+    setRows((rs) => rs.map((r) => (r.key === key ? withAutoQty({ ...r, reviewed: true, ...patch }) : r)));
   const remove = (key: string) => setRows((rs) => rs.filter((r) => r.key !== key));
 
   function addMedicine(m: Medicine) {
@@ -87,11 +99,36 @@ export default function RxEditor({ patient, history }: { patient: Patient; histo
     setHistoryOpen(false);
   }
 
+  /** AI draft arrived: append rows (keeping anything already typed), all marked "needs review". */
+  function onDraft(r: AiDraftResult) {
+    setError(null);
+    if (r.transcript !== undefined) setTranscript(r.transcript);
+    if (r.items.length === 0) return setError('AI কোনো ওষুধ খুঁজে পায়নি — আবার বলুন বা হাতে যোগ করুন');
+    const fresh = r.items.map((i) =>
+      newRow({
+        medicine: i.medicine,
+        query: i.medicine ? '' : `${i.medicine_query}${i.strength ? ' ' + i.strength : ''}`,
+        dose: String(i.dose ?? 1),
+        freq: String(i.frequency_per_day ?? 1),
+        days: String(i.duration_days ?? 5),
+        instructions: i.instructions ?? '',
+        source: 'ai',
+        reviewed: false,
+        alternatives: i.alternatives,
+      }),
+    );
+    setRows((rs) => [...rs, ...fresh]);
+    setInputMode(r.mode);
+    setAdding(false);
+  }
+
   async function confirm() {
     setError(null);
     if (rows.length === 0) return setError('অন্তত একটি ওষুধ যোগ করুন');
     const unmatched = rows.findIndex((r) => !r.medicine);
     if (unmatched >= 0) return setError(`সারি ${bn(unmatched + 1)}: তালিকা থেকে ওষুধ নির্বাচন করুন`);
+    const unreviewed = rows.findIndex((r) => !r.reviewed);
+    if (unreviewed >= 0) return setError(`সারি ${bn(unreviewed + 1)}: AI খসড়া — যাচাই করে "ঠিক আছে" চাপুন`);
 
     setBusy(true);
     const res = await fetch('/api/prescriptions', {
@@ -118,7 +155,9 @@ export default function RxEditor({ patient, history }: { patient: Patient; histo
     router.push(`/doctor/rx/${data.id}`);
   }
 
-  const abxCount = rows.filter((r) => r.medicine?.is_antibiotic).length;
+  // Rule-based safety checks on every change (non-blocking warnings).
+  const warnings = useMemo(() => checkSafety(rows.flatMap((r) => (r.medicine ? [r.medicine] : []))), [rows]);
+  const pendingReview = rows.filter((r) => !r.reviewed).length;
 
   return (
     <div className="page grid gap-6 pb-32 lg:grid-cols-3 lg:pb-8">
@@ -141,30 +180,43 @@ export default function RxEditor({ patient, history }: { patient: Patient; histo
           </button>
         </div>
 
-        {/* Input methods. Voice + photo are wired up in Phase 4. */}
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-          <button className="btn-secondary min-h-[64px] flex-col gap-0 text-sm" disabled title="ধাপ ৪-এ চালু হবে">
-            <Icon name="mic" className="h-6 w-6" />
-            বলে লিখুন
-          </button>
-          <button className="btn-secondary min-h-[64px] flex-col gap-0 text-sm" disabled title="ধাপ ৪-এ চালু হবে">
-            <Icon name="camera" className="h-6 w-6" />
-            ছবি তুলুন
-          </button>
-          <button
-            className="btn-secondary col-span-2 min-h-[64px] flex-col gap-0 text-sm sm:col-span-1"
-            onClick={() => setAdding(true)}
-          >
-            <Icon name="plus" className="h-6 w-6" />
-            হাতে যোগ করুন
-          </button>
-        </div>
+        {/* Input methods: voice / photo / typed dictation produce an AI DRAFT; manual add below. */}
+        <AiInputs onDraft={onDraft} disabled={busy} />
 
-        {abxCount > 0 && (
-          <div className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-amber-900">
-            <Icon name="alert" className="mt-0.5 h-5 w-5 shrink-0" />
-            <span>অ্যান্টিবায়োটিক কি সত্যিই প্রয়োজন?</span>
+        {transcript !== null && (
+          <details className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-700" open>
+            <summary className="cursor-pointer font-medium">AI যা শুনেছে</summary>
+            <p className="mt-2 whitespace-pre-wrap">{transcript || '—'}</p>
+          </details>
+        )}
+
+        {pendingReview > 0 && (
+          <div className="flex items-start gap-2 rounded-xl border border-brand-200 bg-brand-50 px-4 py-3 text-brand-900" role="status">
+            <Icon name="shield" className="mt-0.5 h-5 w-5 shrink-0" />
+            <span>
+              <strong>AI খসড়া</strong> — প্রতিটি সারি মিলিয়ে দেখুন। {bn(pendingReview)}টি সারি যাচাই বাকি।
+            </span>
           </div>
+        )}
+
+        {/* Safety warnings (rule-based, non-blocking) */}
+        {warnings.length > 0 && (
+          <ul className="flex flex-col gap-2" aria-label="নিরাপত্তা সতর্কতা">
+            {warnings.map((w) => (
+              <li
+                key={w.id}
+                className={`flex items-start gap-2 rounded-xl border px-4 py-3 ${
+                  w.level === 'warning' ? 'border-amber-300 bg-amber-50 text-amber-900' : 'border-sky-200 bg-sky-50 text-sky-900'
+                }`}
+              >
+                <Icon name="alert" className="mt-0.5 h-5 w-5 shrink-0" />
+                <span>
+                  <span className="font-semibold">{w.title}</span>
+                  {w.detail && <span className="block text-sm">{w.detail}</span>}
+                </span>
+              </li>
+            ))}
+          </ul>
         )}
 
         {/* Medicine rows */}
@@ -196,11 +248,19 @@ export default function RxEditor({ patient, history }: { patient: Patient; histo
         {/* Confirm: sticky on mobile */}
         <div className="fixed inset-x-0 bottom-0 z-20 border-t border-slate-200 bg-white/95 p-4 backdrop-blur lg:static lg:z-auto lg:border-0 lg:bg-transparent lg:p-0 lg:backdrop-blur-none">
           <div className="mx-auto max-w-5xl">
-            <button className="btn-primary w-full min-h-[56px] text-lg" onClick={confirm} disabled={busy || rows.length === 0}>
+            <button
+              className="btn-primary w-full min-h-[56px] text-lg"
+              onClick={confirm}
+              disabled={busy || rows.length === 0 || pendingReview > 0}
+            >
               <Icon name="check" className="h-6 w-6" />
               {busy ? 'পাঠানো হচ্ছে…' : 'নিশ্চিত করুন ও পাঠান'}
             </button>
-            <p className="mt-2 text-center text-xs text-slate-500">নিশ্চিত করলে রোগীর মোবাইলে কোডসহ SMS যাবে</p>
+            <p className="mt-2 text-center text-xs text-slate-500">
+              {pendingReview > 0
+                ? `আগে ${bn(pendingReview)}টি AI সারি যাচাই করুন`
+                : 'নিশ্চিত করলে রোগীর মোবাইলে কোডসহ SMS যাবে'}
+            </p>
           </div>
         </div>
       </div>
@@ -260,7 +320,11 @@ function RowEditor({
   const [changing, setChanging] = useState(!row.medicine);
   const m = row.medicine;
   return (
-    <div className={`card flex flex-col gap-4 ${!m ? 'border-amber-300' : ''}`}>
+    <div
+      className={`card flex flex-col gap-4 ${
+        !m ? 'border-amber-300' : !row.reviewed ? 'border-brand-300 ring-2 ring-brand-100' : ''
+      }`}
+    >
       <div className="flex items-start gap-3">
         <span className="mt-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-slate-100 text-sm font-bold text-slate-600">
           {bn(index + 1)}
@@ -271,9 +335,29 @@ function RowEditor({
               <span className="text-lg font-bold text-slate-900">{m.brand_name ?? m.generic_name}</span>
               <span className="text-slate-600">{m.strength}</span>
               {m.is_antibiotic && <AntibioticTag />}
+              {row.source === 'ai' && (
+                <span className="rounded-md bg-brand-100 px-1.5 py-0.5 text-xs font-semibold text-brand-800">
+                  AI {row.reviewed ? '· যাচাইকৃত' : '· খসড়া'}
+                </span>
+              )}
               <span className="w-full text-sm text-slate-500">
                 {m.generic_name} · {FORM_LABEL_BN[m.form ?? ''] ?? m.form}
               </span>
+              {!row.reviewed && row.alternatives.length > 0 && (
+                <span className="flex w-full flex-wrap items-center gap-1.5 pt-1 text-sm">
+                  <span className="text-slate-500">অন্য মিল:</span>
+                  {row.alternatives.map((alt) => (
+                    <button
+                      key={alt.id}
+                      type="button"
+                      className="rounded-full border border-slate-200 px-2.5 py-1 text-slate-700 hover:bg-slate-50"
+                      onClick={() => onChange({ medicine: alt, alternatives: [] })}
+                    >
+                      {alt.brand_name ?? alt.generic_name} {alt.strength}
+                    </button>
+                  ))}
+                </span>
+              )}
             </div>
           ) : (
             <>
@@ -288,7 +372,13 @@ function RowEditor({
             </>
           )}
         </div>
-        <div className="flex shrink-0 gap-1">
+        <div className="flex shrink-0 flex-wrap justify-end gap-1">
+          {m && !changing && !row.reviewed && (
+            <button className="btn-primary min-h-[40px] px-3 text-sm" onClick={() => onChange({ reviewed: true })}>
+              <Icon name="check" />
+              ঠিক আছে
+            </button>
+          )}
           {m && !changing && (
             <button className="btn-ghost min-h-[40px] px-3 text-sm" onClick={() => setChanging(true)}>
               বদলান
