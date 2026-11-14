@@ -1,0 +1,16 @@
+{
+  "name": "সেতু — ডিজিটাল প্রেসক্রিপশন",
+  "short_name": "সেতু",
+  "description": "ডাক্তার থেকে ফার্মেসি পর্যন্ত নিরাপদ ডিজিটাল প্রেসক্রিপশন",
+  "lang": "bn",
+  "start_url": "/login",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#ffffff",
+  "theme_color": "#0d8175",
+  "icons": [
+    { "src": "/icons/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" },
+    { "src": "/icons/maskable.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "maskable" }
+  ]
+}
