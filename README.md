@@ -7,7 +7,8 @@ with a 4-digit code/QR → the pharmacy verifies code + last 4 phone digits and 
 → the patient gets an SMS receipt and can reply `0` if they didn't get the medicine → the admin dashboard flags
 suspected theft and low stock.
 
-> **Status:** Phase 1 of 5 (foundation) is complete. Later phases fill in the doctor, pharmacy, AI and admin screens.
+> **Status:** Phases 1–2 of 5 complete (foundation; doctor flow without AI: patient search/create, manual
+> prescription with medicine autocomplete, confirm → 4-digit code + QR + mock SMS). Pharmacy, AI and admin come next.
 
 ---
 
@@ -82,6 +83,14 @@ See [.env.example](.env.example). All are optional for the demo. **Never commit 
   Always editable by the doctor.
 - **Brand names** in the seed are for demo only and must be checked against the DGDA register.
 - **PWA.** Manifest + a small service worker (production builds only). API responses are never cached.
+- **Medicine search** is one pure scorer (`lib/match.ts`: prefix, substring, small-typo tolerance, strength
+  boost, Bangla aliases such as সেটিরিজিন → Cetirizine) over the cached catalogue, so both DB drivers behave the
+  same. The AI phase reuses it to match spoken/handwritten names.
+- **QR** encodes the public link `/p/{code}`. The pharmacy still needs the patient's last 4 phone digits, so a
+  photographed QR alone cannot be used to collect medicine.
+- **Only doctors write prescriptions.** Admins can open the doctor screens to look around but cannot save.
+  Doctors can only open their own prescriptions' pages.
+- New patients without a Health ID get one generated (`BD` + 10 digits).
 
 ## Project layout
 
