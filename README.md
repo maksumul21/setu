@@ -7,8 +7,9 @@ with a 4-digit code/QR → the pharmacy verifies code + last 4 phone digits and 
 → the patient gets an SMS receipt and can reply `0` if they didn't get the medicine → the admin dashboard flags
 suspected theft and low stock.
 
-> **Status:** Phases 1–2 of 5 complete (foundation; doctor flow without AI: patient search/create, manual
-> prescription with medicine autocomplete, confirm → 4-digit code + QR + mock SMS). Pharmacy, AI and admin come next.
+> **Status:** Phases 1–3 of 5 complete. The full loop works end-to-end without AI: doctor writes →
+> SMS with code → pharmacy verifies code + last-4 → dispenses (single-use, stock decremented) → receipt SMS →
+> patient replies "0" on `/demo/phone` → complaint recorded. AI (Phase 4) and admin dashboard (Phase 5) come next.
 
 ---
 
@@ -91,6 +92,18 @@ See [.env.example](.env.example). All are optional for the demo. **Never commit 
 - **Only doctors write prescriptions.** Admins can open the doctor screens to look around but cannot save.
   Doctors can only open their own prescriptions' pages.
 - New patients without a Health ID get one generated (`BD` + 10 digits).
+- **Verification** looks up code + last 4 phone digits. Because codes are reused once a prescription is no
+  longer active, an old dispensed/expired match is still returned so the pharmacist sees "আগেই ব্যবহৃত" /
+  "মেয়াদ শেষ" rather than "পাওয়া যায়নি". Lookups are rate-limited to 30 per 10 minutes per staff account
+  (in-memory, per server instance — use a shared store if you run several instances).
+- **Partial dispensing** is allowed (per-medicine checkbox + quantity, capped by prescription and stock), but the
+  code is consumed by the first dispense. The receipt SMS lists exactly what was handed over.
+- **Replies.** `0` (or Bangla `০`) to a receipt flags it and opens one complaint (repeat replies don't duplicate).
+  Live gateways post to `/api/sms/inbound` with `SMS_INBOUND_SECRET`; the reply attaches to the latest receipt
+  sent to that number. `/demo/phone` and its API exist only when `DEMO_MODE=true`, since they show SMS for any
+  number.
+- Admins can open the pharmacy screens and switch facilities on the stock page, but only pharmacists can
+  dispense or receive stock (at their own facility).
 
 ## Project layout
 
