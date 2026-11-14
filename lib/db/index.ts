@@ -11,5 +11,6 @@ export * from './patients';
 export * from './medicines';
 export * from './prescriptions';
 export * from './pharmacy';
+export * from './analytics';
 export * from './sms';
 export { DbError } from './core';

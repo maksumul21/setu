@@ -137,6 +137,42 @@ export async function getPrescriptionDetail(id: string): Promise<PrescriptionDet
   return { ...rx, status: effectiveStatus(rx), items: toItems(prescription_items), patient: patients, doctor: users, facility: facilities };
 }
 
+/**
+ * Public lookup for /p/[code]: the newest prescription with this code, returned WITHOUT any
+ * patient/doctor data — only status, dates and items.
+ */
+export async function getPublicPrescriptionByCode(
+  code: string,
+): Promise<Pick<Prescription, 'code' | 'status' | 'created_at' | 'expires_at'> & { items: ItemWithMedicine[] } | null> {
+  let row: Prescription | null;
+  if (isLocal()) {
+    const matches = localDb().prescriptions.filter((p) => p.code === code).sort((a, b) => b.created_at.localeCompare(a.created_at));
+    row = matches.find((p) => effectiveStatus(p) === 'active') ?? matches[0] ?? null;
+  } else {
+    const rows = must(
+      await supabaseAdmin().from('prescriptions').select('*').eq('code', code).order('created_at', { ascending: false }).limit(10),
+    ) as Prescription[];
+    row = rows.find((p) => effectiveStatus(p) === 'active') ?? rows[0] ?? null;
+  }
+  if (!row) return null;
+  const items = isLocal()
+    ? localItems(row.id)
+    : toItems(must(await supabaseAdmin().from('prescription_items').select('*, medicines(*)').eq('prescription_id', row.id)) as SbItemRow[]);
+  return { code: row.code, status: effectiveStatus(row), created_at: row.created_at, expires_at: row.expires_at, items };
+}
+
+/** Resolve a prescription_items id or a dispenses id to its prescription id (FHIR single-resource reads). */
+export async function prescriptionIdFor(kind: 'item' | 'dispense', id: string): Promise<string | null> {
+  if (isLocal()) {
+    const db = localDb();
+    const row = kind === 'item' ? db.prescription_items.find((i) => i.id === id) : db.dispenses.find((x) => x.id === id);
+    return row?.prescription_id ?? null;
+  }
+  const table = kind === 'item' ? 'prescription_items' : 'dispenses';
+  const row = must(await supabaseAdmin().from(table).select('prescription_id').eq('id', id).maybeSingle()) as { prescription_id: string } | null;
+  return row?.prescription_id ?? null;
+}
+
 /** Most recent prescriptions for a patient (doctor's history panel). */
 export async function listPatientPrescriptions(patientId: string, limit = 10): Promise<PrescriptionSummary[]> {
   if (isLocal()) {
